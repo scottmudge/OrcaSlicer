@@ -120,7 +120,6 @@ void GCodeWriter::apply_print_config(const PrintConfig &print_config)
         poly.make_counter_clockwise();
         return poly;
     };
-        }
 
     m_bed_printable_area.points.clear();
     m_extruder_printable_areas.clear();
