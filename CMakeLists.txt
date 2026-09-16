@@ -1153,7 +1153,7 @@ function(orcaslicer_copy_dlls target config postfix output_dlls)
 
 endfunction()
 
-# function(orcaslicer_copy_sos target config postfix output_sos)
+function(orcaslicer_copy_sos target config postfix output_sos)
 #
 #     get_property(_is_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 #     get_target_property(_alt_out_dir ${target} RUNTIME_OUTPUT_DIRECTORY)
@@ -1195,7 +1195,7 @@ endfunction()
 #         ${_out_dir}/libswresample.so.5.1.100
 #         PARENT_SCOPE
 #     )
-# endfunction()
+endfunction()
 
 # Bundled sources set their own warning flags, and a plain -Wall there means /Wall
 # (= -Weverything) under clang-cl. Target options are applied after the ones a target
