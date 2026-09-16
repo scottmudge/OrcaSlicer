@@ -63,6 +63,7 @@ else ()
             "--prefix=${DESTDIR}"
             ${_link_cmd}
             ${_minos_cmd}
+            --extra-cflags=-fPIC
             --disable-doc
             --enable-small
             --disable-outdevs
