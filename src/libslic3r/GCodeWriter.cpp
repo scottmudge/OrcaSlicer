@@ -771,11 +771,11 @@ double GCodeWriter::get_extruder_retracted_length(const int filament_id)
 std::string GCodeWriter::set_speed(double F, const std::string &comment, const std::string &cooling_marker, const double speed_factor_override)
 {
     std::string gcode;
-    this->set_speed(gcode, F, comment, cooling_marker);
+    this->set_speed(gcode, F, comment, cooling_marker, speed_factor_override);
     return gcode;
 }
 
-void GCodeWriter::set_speed(std::string &out, double F, const std::string &comment, const std::string &cooling_marker)
+void GCodeWriter::set_speed(std::string &out, double F, const std::string &comment, const std::string &cooling_marker, const double speed_factor_override)
 {
     assert(F > 0.);
     assert(F < 100000.);
