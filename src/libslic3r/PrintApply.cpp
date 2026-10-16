@@ -1046,7 +1046,7 @@ static PrintObjectRegions* generate_print_object_regions(
     const PrintRegionConfig                     &default_region_config,
     const Transform3d                           &trafo,
     size_t                                       num_extruders,
-    const float                                  xy_contour_compensation,
+    // const float                                  xy_contour_compensation,
     const std::vector<unsigned int>             &painting_extruders,
     std::vector<int>                            &variant_index,
     const bool                                   has_painted_fuzzy_skin,
@@ -1084,7 +1084,24 @@ static PrintObjectRegions* generate_print_object_regions(
     }
 
     const bool is_mm_painted = num_extruders > 1 && std::any_of(model_volumes.cbegin(), model_volumes.cend(), [](const ModelVolume *mv) { return mv->is_mm_painted(); });
-    update_volume_bboxes(layer_ranges_regions, out->cached_volume_ids, model_volumes, out->trafo_bboxes, is_mm_painted ? 0.f : std::max(0.f, xy_contour_compensation));
+
+    // XY contour compensation is now a per-region setting, but the volume bounding boxes are needed
+    // before the regions exist (find_volume_extents() below depends on them). Take the largest positive
+    // compensation any region could end up with, so the bboxes are never too small.
+    // Modifiers only override a parent's config, so an inherited value is already covered by the model
+    // parts, and an overridden value is covered by evaluating the modifier on its own.
+    // Painted and fuzzy-skin regions copy their parent's config, so they add nothing new.
+    float max_xy_contour_compensation = 0.f;
+    if (! is_mm_painted) {
+        for (const PrintObjectRegions::LayerRangeRegions &layer_range : layer_ranges_regions)
+            for (const ModelVolume *mv : model_volumes) {
+                if (! model_volume_solid_or_modifier(*mv) || mv->is_negative_volume())
+                    continue;
+                const PrintRegionConfig cfg = region_config_from_model_volume(default_region_config, layer_range.config, *mv, num_extruders, variant_index);
+                max_xy_contour_compensation = std::max(max_xy_contour_compensation, float(cfg.xy_contour_compensation.value));
+            }
+    }
+    update_volume_bboxes(layer_ranges_regions, out->cached_volume_ids, model_volumes, out->trafo_bboxes, max_xy_contour_compensation);
 
     std::vector<PrintRegion*> region_set;
     // Look up or create a PrintRegion. The optional volume_tag, when valid (non-zero ObjectID),
@@ -2211,7 +2228,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 m_default_region_config,
                 model_object_status.print_instances.front().trafo,
                 num_extruders ,
-                print_object.is_mm_painted() ? 0.f : float(print_object.config().xy_contour_compensation.value),
+                // print_object.is_mm_painted() ? 0.f : float(print_object.config().xy_contour_compensation.value),
                 painting_extruders,
                 print_variant_index,
                 print_object.is_fuzzy_skin_painted(),
