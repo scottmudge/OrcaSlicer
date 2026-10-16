@@ -1398,6 +1398,14 @@ void PrintObject::slice_volumes()
 
     this->apply_conical_overhang();
 
+    // XY compensation now lives in the region config; check whether any region of this object uses it.
+    const bool any_xy_compensation = std::any_of(
+        m_shared_regions->all_regions.begin(), m_shared_regions->all_regions.end(),
+        [](const std::unique_ptr<PrintRegion> &pr) {
+            const PrintRegionConfig &cfg = pr->config();
+            return cfg.xy_hole_compensation.value != 0. || cfg.xy_contour_compensation.value != 0.;
+        });
+
     // Is any ModelVolume multi-material painted?
     if (const auto& volumes = this->model_object()->volumes;
         m_print->config().filament_diameter.size() > 1 && // BBS
@@ -1405,7 +1413,7 @@ void PrintObject::slice_volumes()
 
         // If XY Size compensation is also enabled, notify the user that XY Size compensation
         // would not be used because the object is multi-material painted.
-        if (m_config.xy_hole_compensation.value != 0.f || m_config.xy_contour_compensation.value != 0.f) {
+        if (any_xy_compensation) {
             this->active_step_add_warning(
                 PrintStateBase::WarningLevel::CRITICAL,
                 L("An object's XY size compensation will not be used because it is also color-painted.\nXY Size "
@@ -1421,7 +1429,7 @@ void PrintObject::slice_volumes()
     if (this->model_object()->is_fuzzy_skin_painted()) {
         // If XY Size compensation is also enabled, notify the user that XY Size compensation
         // would not be used because the object has custom fuzzy skin painted.
-        if (m_config.xy_hole_compensation.value != 0.f || m_config.xy_contour_compensation.value != 0.f) {
+        if (any_xy_compensation) {
             this->active_step_add_warning(
                 PrintStateBase::WarningLevel::CRITICAL,
                 _u8L("An object has enabled XY Size compensation which will not be used because it is also fuzzy skin painted.\nXY Size "
@@ -1438,34 +1446,45 @@ void PrintObject::slice_volumes()
 
     BOOST_LOG_TRIVIAL(debug) << "Slicing volumes - make_slices in parallel - begin";
     {
-        // Compensation value, scaled. Only applying the negative scaling here, as the positive scaling has already been applied during slicing.
-        const size_t num_extruders = print->config().filament_diameter.size();
-        const auto   xy_hole_scaled = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_hole_compensation.value);
-        const auto   xy_contour_scaled            = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_contour_compensation.value);
+        // Compensation values are now read per region. Only the negative scaling is applied here,
+        // as the positive scaling has already been applied during slicing.
+        const size_t num_extruders  = print->config().filament_diameter.size();
+        const bool   disable_xy_comp = num_extruders > 1 && this->is_mm_painted();
+
+        // Returns {contour, hole} compensation, scaled, for a given layer region.
+        auto region_xy_comp = [disable_xy_comp](const LayerRegion *lr) -> std::pair<float, float> {
+            if (disable_xy_comp)
+                return { 0.f, 0.f };
+            const PrintRegionConfig &cfg = lr->region().config();
+            return { scaled<float>(cfg.xy_contour_compensation.value),
+                     scaled<float>(cfg.xy_hole_compensation.value) };
+        };
+
         const float  elephant_foot_compensation_scaled = (m_config.raft_layers == 0) ?
-        	// Only enable Elephant foot compensation if printing directly on the print bed.
+            // Only enable Elephant foot compensation if printing directly on the print bed.
             float(scale_(m_config.elefant_foot_compensation.value)) :
-        	0.f;
+            0.f;
         // Uncompensated slices for the layers in case the Elephant foot compensation is applied.
         std::vector<ExPolygons> lslices_elfoot_uncompensated;
         lslices_elfoot_uncompensated.resize(elephant_foot_compensation_scaled > 0 ? std::min(m_config.elefant_foot_compensation_layers.value, (int)m_layers.size()) : 0);
         //BBS: this part has been changed a lot to support seperated contour and hole size compensation
-	    tbb::parallel_for(
-	        tbb::blocked_range<size_t>(0, m_layers.size()),
-			[this, xy_hole_scaled, xy_contour_scaled, elephant_foot_compensation_scaled, &lslices_elfoot_uncompensated](const tbb::blocked_range<size_t>& range) {
-	            for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
-	                m_print->throw_if_canceled();
-	                Layer *layer = m_layers[layer_id];
-	                // Apply size compensation and perform clipping of multi-part objects.
-	                float elfoot = elephant_foot_compensation_scaled > 0 && layer_id < m_config.elefant_foot_compensation_layers.value ? 
-                        elephant_foot_compensation_scaled - (elephant_foot_compensation_scaled / m_config.elefant_foot_compensation_layers.value) * layer_id : 
+        tbb::parallel_for(
+            tbb::blocked_range<size_t>(0, m_layers.size()),
+            [this, region_xy_comp, elephant_foot_compensation_scaled, &lslices_elfoot_uncompensated](const tbb::blocked_range<size_t>& range) {
+                for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+                    m_print->throw_if_canceled();
+                    Layer *layer = m_layers[layer_id];
+                    // Apply size compensation and perform clipping of multi-part objects.
+                    float elfoot = elephant_foot_compensation_scaled > 0 && layer_id < m_config.elefant_foot_compensation_layers.value ?
+                        elephant_foot_compensation_scaled - (elephant_foot_compensation_scaled / m_config.elefant_foot_compensation_layers.value) * layer_id :
                         0.f;
-	                if (layer->m_regions.size() == 1) {
-	                    // Optimized version for a single region layer.
-	                    // Single region, growing or shrinking.
-	                    LayerRegion *layerm = layer->m_regions.front();
+                    if (layer->m_regions.size() == 1) {
+                        // Optimized version for a single region layer.
+                        // Single region, growing or shrinking.
+                        LayerRegion *layerm = layer->m_regions.front();
+                        const auto [xy_contour_scaled, xy_hole_scaled] = region_xy_comp(layerm);
                         if (elfoot > 0) {
-		                    // Apply the elephant foot compensation and store the original layer slices without the Elephant foot compensation applied.
+                            // Apply the elephant foot compensation and store the original layer slices without the Elephant foot compensation applied.
                             ExPolygons expolygons_to_compensate = to_expolygons(std::move(layerm->slices.surfaces));
                             if (xy_contour_scaled > 0 || xy_hole_scaled > 0) {
                                 expolygons_to_compensate = _shrink_contour_holes(std::max(0.f, xy_contour_scaled),
@@ -1478,13 +1497,13 @@ void PrintObject::slice_volumes()
                                                                    expolygons_to_compensate);
                             }
                             lslices_elfoot_uncompensated[layer_id] = expolygons_to_compensate;
-							layerm->slices.set(
-								union_ex(
-									Slic3r::elephant_foot_compensation(expolygons_to_compensate,
-	                            		layerm->flow(frExternalPerimeter), unscale<double>(elfoot))),
-								stInternal);
-	                    } else {
-	                        // Apply the XY contour and hole size compensation.
+                            layerm->slices.set(
+                                union_ex(
+                                    Slic3r::elephant_foot_compensation(expolygons_to_compensate,
+                                        layerm->flow(frExternalPerimeter), unscale<double>(elfoot))),
+                                stInternal);
+                        } else {
+                            // Apply the XY contour and hole size compensation.
                             if (xy_contour_scaled != 0.0f || xy_hole_scaled != 0.0f) {
                                 ExPolygons expolygons = to_expolygons(std::move(layerm->slices.surfaces));
                                 if (xy_contour_scaled > 0 || xy_hole_scaled > 0) {
@@ -1499,31 +1518,57 @@ void PrintObject::slice_volumes()
                                 }
                                 layerm->slices.set(std::move(expolygons), stInternal);
                             }
-	                    }
-	                } else {
-                        float max_growth = std::max(xy_hole_scaled, xy_contour_scaled);
-                        float min_growth = std::min(xy_hole_scaled, xy_contour_scaled);
-                        ExPolygons merged_poly_for_holes_growing;
+                        }
+                    } else {
+                        // Per-region compensation values (contour, hole), scaled.
+                        const size_t num_regions = layer->m_regions.size();
+                        std::vector<std::pair<float, float>> comp(num_regions);
+                        float max_growth = 0.0f;
+                        float min_growth = 0.0f;
+                        for (size_t i = 0; i < num_regions; ++i) {
+                            comp[i] = region_xy_comp(layer->m_regions[i]);
+
+                            // Only regions containing geometry should determine whether
+                            // the layer needs positive growth or negative trimming.
+                            if (!layer->m_regions[i]->slices.empty()) {
+                                max_growth = std::max({
+                                    max_growth, comp[i].first, comp[i].second
+                                });
+                                min_growth = std::min({
+                                    min_growth, comp[i].first, comp[i].second
+                                });
+                            }
+                        }
+
                         if (max_growth > 0) {
                             //BBS: merge polygons because region can cut "holes".
                             //Then, cut them to give them again later to their region
-                            merged_poly_for_holes_growing = layer->merged(float(SCALED_EPSILON));
-                            merged_poly_for_holes_growing = _shrink_contour_holes(std::max(0.f, xy_contour_scaled),
-                                                                                  std::max(0.f, xy_hole_scaled),
-                                                                                  union_ex(merged_poly_for_holes_growing));
+                            const ExPolygons merged_union = union_ex(layer->merged(float(SCALED_EPSILON)));
+
+                            // The merged outline, grown according to a given (contour, hole) pair.
+                            // Regions sharing the same values share the (expensive) result.
+                            std::map<std::pair<float, float>, ExPolygons> grown_cache;
+                            auto grown_outline = [&](float contour, float hole) -> const ExPolygons& {
+                                const std::pair<float, float> key(std::max(0.f, contour), std::max(0.f, hole));
+                                auto it = grown_cache.find(key);
+                                if (it == grown_cache.end())
+                                    it = grown_cache.emplace(key, _shrink_contour_holes(key.first, key.second, merged_union)).first;
+                                return it->second;
+                            };
 
                             // BBS: clipping regions, priority is given to the first regions.
                             Polygons processed;
-                            for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
+                            for (size_t region_id = 0; region_id < num_regions; ++region_id) {
                                 ExPolygons slices = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
-                                if (max_growth > 0.f) {
-                                    slices = intersection_ex(offset_ex(slices, max_growth), merged_poly_for_holes_growing);
-                                }
+                                const float region_growth = std::max(comp[region_id].first, comp[region_id].second);
+                                if (region_growth > 0.f)
+                                    slices = intersection_ex(offset_ex(slices, region_growth),
+                                                             grown_outline(comp[region_id].first, comp[region_id].second));
 
                                 //BBS: Trim by the slices of already processed regions.
                                 if (region_id > 0)
                                     slices = diff_ex(to_polygons(std::move(slices)), processed);
-                                if (region_id + 1 < layer->regions().size())
+                                if (region_id + 1 < num_regions)
                                     // Collect the already processed regions to trim the to be processed regions.
                                     polygons_append(processed, slices);
                                 layer->m_regions[region_id]->slices.set(std::move(slices), stInternal);
@@ -1541,23 +1586,32 @@ void PrintObject::slice_volumes()
                             } else {
                                 trimming = layer->merged(float(SCALED_EPSILON));
                             }
-                            if (min_growth < 0.0f)
-                                trimming = _shrink_contour_holes(std::min(0.f, xy_contour_scaled),
-                                                                 std::min(0.f, xy_hole_scaled),
-                                                                 trimming);
+
+                            // Trimming outline shrunk according to a region's negative (contour, hole) values.
+                            std::map<std::pair<float, float>, ExPolygons> shrunk_cache;
+                            auto trimming_for = [&](float contour, float hole) -> const ExPolygons& {
+                                const std::pair<float, float> key(std::min(0.f, contour), std::min(0.f, hole));
+                                if (key.first == 0.f && key.second == 0.f)
+                                    return trimming; // no negative compensation for this region
+                                auto it = shrunk_cache.find(key);
+                                if (it == shrunk_cache.end())
+                                    it = shrunk_cache.emplace(key, _shrink_contour_holes(key.first, key.second, trimming)).first;
+                                return it->second;
+                            };
+
                             //BBS: trim surfaces
-                            for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
+                            for (size_t region_id = 0; region_id < num_regions; ++region_id) {
                                 // BBS: split trimming result by region
                                 ExPolygons contour_exp = to_expolygons(std::move(layer->regions()[region_id]->slices.surfaces));
-
-                                layer->regions()[region_id]->slices.set(intersection_ex(contour_exp, to_polygons(trimming)), stInternal);
+                                const ExPolygons &region_trimming = trimming_for(comp[region_id].first, comp[region_id].second);
+                                layer->regions()[region_id]->slices.set(intersection_ex(contour_exp, to_polygons(region_trimming)), stInternal);
                             }
                         }
-	                }
-	                // Merge all regions' slices to get islands, chain them by a shortest path.
-	                layer->make_slices();
-	            }
-	        });
+                    }
+                    // Merge all regions' slices to get islands, chain them by a shortest path.
+                    layer->make_slices();
+                }
+            });
 	    if (elephant_foot_compensation_scaled > 0.f && ! m_layers.empty()) {
 	    	// The Elephant foot has been compensated, therefore the elefant_foot_compensation_layers layer's lslices are shrank with the Elephant foot compensation value.
 	    	// Store the uncompensated value there.
