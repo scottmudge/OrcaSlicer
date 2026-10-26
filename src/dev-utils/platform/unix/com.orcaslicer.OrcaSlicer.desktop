@@ -2,7 +2,7 @@
 Name=OrcaSlicer
 GenericName=3D Printing Software
 Icon=OrcaSlicer
-Exec=orca-slicer %U
+Exec=__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json orca-slicer %U
 Terminal=false
 Type=Application
 PrefersNonDefaultGPU=true
