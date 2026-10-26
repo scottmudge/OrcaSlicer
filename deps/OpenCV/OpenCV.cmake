@@ -33,6 +33,9 @@ orcaslicer_add_cmake_project(OpenCV
     -DBUILD_SHARED_LIBS=0
        -DBUILD_PERE_TESTS=OFF
        -DBUILD_TESTS=OFF
+       -DCPU_BASELINE_DISABLE=AVX512_ICL
+       -DCPU_BASELINE="DETECT"
+       -DCPU_DISPATCH=""
        -DBUILD_opencv_python_tests=OFF
        -DBUILD_EXAMPLES=OFF
        -DBUILD_JASPER=OFF
