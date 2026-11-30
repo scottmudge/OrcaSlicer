@@ -374,10 +374,11 @@ struct GlobalModelInfo {
 
   // Slice each modifier once; both consumers share structured regions and source provenance.
   PreciseSeam::ModifierRegionsCache precise_seam_slices;
-  // XY compensation that moved the object's contours and hole walls away from the model, positive towards air.
-  // Walls between regions of one object are compensated differently by slicing; that is not modelled.
-  double precise_seam_contour_compensation = 0.;
-  double precise_seam_hole_compensation = 0.;
+  // Whether slicing applied XY compensation to this object's contours and hole walls (it skips it for multi-material
+  // painting with several filaments). The amounts are per region: process_perimeter_polygon() reads them from the
+  // loop's own region config. Walls between regions of one object are compensated differently by slicing; that is
+  // not modelled.
+  bool precise_seam_apply_compensation = false;
 
   bool is_enforced(const Vec3f &position, float radius) const {
     if (enforcers.empty()) {
@@ -833,8 +834,14 @@ void process_perimeter_polygon(const Polygon &orig_polygon, float z_coord, const
     // Modifiers act where they cross the model surface the user sees: the centerline lies half a line width
     // inside the printed wall, which XY compensation moved away from the model.
     const bool hole = *boundary_hole;
-    double compensation = hole ? global_model_info.precise_seam_hole_compensation
-                               : global_model_info.precise_seam_contour_compensation;
+    // XY compensation moved this loop's wall away from the model, positive towards air; it is a setting of the
+    // loop's region. A positive hole value enlarges holes, moving their walls into the material, so its sign flips.
+    double compensation = 0.;
+    if (global_model_info.precise_seam_apply_compensation) {
+        const PrintRegionConfig &region_config = region->region().config();
+        compensation = hole ? -region_config.xy_hole_compensation.value
+                            : region_config.xy_contour_compensation.value;
+    }
     // With several regions on a layer slicing never shrinks a hole: it clips the regions by the compensated
     // islands, and clipping cannot add material. A negative hole setting then has no effect.
     if (hole && compensation > 0. && layer->regions().size() > 1)
@@ -2352,11 +2359,8 @@ void SeamPlacer::init(const Print &print, std::function<void(void)> throw_if_can
           global_model_info.precise_seam_slices[vol] = PreciseSeam::prepare_modifier_slices(po->slice_single_volume_regions(vol));
       // Slicing skips XY compensation for multi-material painting with several filaments, as in
       // PrintObject::slice_volumes(); a positive hole value enlarges holes, moving their walls into the material.
-      if (!global_model_info.precise_seam_slices.empty() &&
-          !(print.config().filament_diameter.size() > 1 && po->is_mm_painted())) {
-          global_model_info.precise_seam_contour_compensation = po->config().xy_contour_compensation.value;
-          global_model_info.precise_seam_hole_compensation = -po->config().xy_hole_compensation.value;
-      }
+      global_model_info.precise_seam_apply_compensation = !global_model_info.precise_seam_slices.empty() &&
+          !(print.config().filament_diameter.size() > 1 && po->is_mm_painted());
 
       throw_if_canceled_func();
       if (configured_seam_preference == spAligned || configured_seam_preference == spNearest || configured_seam_preference == spAlignedBack) {
