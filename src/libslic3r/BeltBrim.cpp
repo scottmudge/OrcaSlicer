@@ -451,15 +451,22 @@ void make_belt_brim(PrintObject &object)
     if (nlayers == 0)
         return;
 
+    // XY contour compensation is a per-region setting. Slicing skips it on a multi-material
+    // painted object (see PrintObject::slice_volumes()), so it counts as none there.
+    const bool skip_contour_compensation = print.config().filament_diameter.size() > 1 && object.is_mm_painted();
+
     // 1. Belt footprint: the union of each layer's slice clipped to that layer's
     //    own contact band.  This is the object's bottom face, which on a belt is
     //    spread over every layer instead of sitting in layer 0.
     ExPolygons footprint_acc;
     // The first layer that touches the belt: where the leading-edge brim is cut.
     const Layer *first_contact = nullptr;
-    // Per layer, the width of the outer wall resting on the belt, the narrowest where several
-    // regions do, as it sits lowest; 0 where the layer does not rest on the belt.
-    std::vector<double> contact_wall_width(nlayers, 0.);
+    // Per layer, how far the centreline of the outer wall resting on the belt lies inside where
+    // the layer's slice met the belt: half the wall's width, less the XY contour compensation of
+    // the region that wall belongs to.  The smallest where several regions rest on the belt, as
+    // that wall sits lowest.  Only meaningful where rests_on_belt[i] is set.
+    std::vector<double> contact_wall_inset(nlayers, 0.);
+    std::vector<bool>   rests_on_belt(nlayers, false);
     for (size_t i = 0; i < nlayers; ++ i) {
         const Layer &layer = *object.layers()[i];
         if (layer.lslices.empty())
@@ -483,8 +490,10 @@ void make_belt_brim(PrintObject &object)
         expolygons_append(footprint_acc, std::move(contact));
         for (const LayerRegion *layerm : layer.regions())
             if (! layerm->slices.empty() && ! intersection(to_polygons(layerm->slices.surfaces), Polygons{ band }).empty()) {
-                const double w = layerm->flow(frExternalPerimeter).width();
-                contact_wall_width[i] = contact_wall_width[i] > 0. ? std::min(contact_wall_width[i], w) : w;
+                const double compensation = skip_contour_compensation ? 0. : layerm->region().config().xy_contour_compensation.value;
+                const double inset        = 0.5 * layerm->flow(frExternalPerimeter).width() - compensation;
+                contact_wall_inset[i] = rests_on_belt[i] ? std::min(contact_wall_inset[i], inset) : inset;
+                rests_on_belt[i]      = true;
             }
     }
     const ExPolygons footprint = union_ex(footprint_acc);
@@ -540,21 +549,20 @@ void make_belt_brim(PrintObject &object)
     }
 
     // How far each layer's outer wall, which the layer's brim band is levelled with, lies
-    // inside where the layer's slice met the belt: half its width, less the XY contour
-    // compensation that grew the slice toward the belt (none where slicing skips it, see
-    // PrintObject::slice_volumes()).  The first layer's walls take initial_layer_line_width.
+    // inside where the layer's slice met the belt (see contact_wall_inset above; the first
+    // layer's walls take initial_layer_line_width, which layerm->flow() already accounts for).
     // A layer that does not rest on the belt takes the wall of the last one before it that
     // does, and the layers ahead of the part the first one's.
-    const double contour_compensation = print.config().filament_diameter.size() > 1 && object.is_mm_painted() ?
-        0. : object.config().xy_contour_compensation.value;
-    std::vector<double> wall_insets(nlayers);
+    std::vector<double> wall_insets(nlayers, 0.);
     {
-        const auto first_wall = std::find_if(contact_wall_width.begin(), contact_wall_width.end(), [](double w) { return w > 0.; });
-        double     width      = first_wall != contact_wall_width.end() ? *first_wall : 0.;
+        size_t first_wall = 0;
+        while (first_wall < nlayers && ! rests_on_belt[first_wall])
+            ++ first_wall;
+        double inset = first_wall < nlayers ? contact_wall_inset[first_wall] : 0.;
         for (size_t i = 0; i < nlayers; ++ i) {
-            if (contact_wall_width[i] > 0.)
-                width = contact_wall_width[i];
-            wall_insets[i] = 0.5 * width - contour_compensation;
+            if (rests_on_belt[i])
+                inset = contact_wall_inset[i];
+            wall_insets[i] = inset;
         }
     }
 
