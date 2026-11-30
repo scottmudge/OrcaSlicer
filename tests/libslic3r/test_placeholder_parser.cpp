@@ -1,11 +1,16 @@
 #include <catch2/catch_all.hpp>
+#include <ctime>
+#include <optional>
 #include <string>
 #include <memory>
 #include "libslic3r/Config.hpp"
+#include "libslic3r/SourceDateEpoch.hpp"
+#include "test_utils.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_message.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "libslic3r/PlaceholderParser.hpp"
@@ -400,6 +405,36 @@ SCENARIO("Placeholder parser names in branches that are not taken", "[Placeholde
     }
 }
 
+TEST_CASE("ORCA_SOURCE_DATE_EPOCH is read as a whole number of seconds", "[PlaceholderParser]") {
+    const ScopedEnvVar epoch("ORCA_SOURCE_DATE_EPOCH", "1000000000");
+    CHECK(source_date_epoch() == std::optional<std::time_t>(1000000000));
+}
+
+TEST_CASE("ORCA_SOURCE_DATE_EPOCH is read up to the end of the year 3000", "[PlaceholderParser]") {
+    const ScopedEnvVar epoch("ORCA_SOURCE_DATE_EPOCH", "32535215999"); // 3000-12-31 23:59:59 UTC
+    PlaceholderParser parser;
+    CHECK(parser.process("[timestamp]") == "30001231-235959");
+}
+
+TEST_CASE("ORCA_SOURCE_DATE_EPOCH is ignored when it is not a whole number of seconds the clock can hold", "[PlaceholderParser]") {
+    // The last two are later than any platform's gmtime() accepts.
+    const std::string value = GENERATE("", "abc", "-5", "12x", " 12", "1e9", "32535216000", "9223372036854775807");
+    INFO("value: \"" << value << "\"");
+    const ScopedEnvVar epoch("ORCA_SOURCE_DATE_EPOCH", value);
+    CHECK_FALSE(source_date_epoch().has_value());
+}
+
+TEST_CASE("ORCA_SOURCE_DATE_EPOCH is ignored when it is not set", "[PlaceholderParser]") {
+    const ScopedEnvVar epoch("ORCA_SOURCE_DATE_EPOCH", std::nullopt);
+    CHECK_FALSE(source_date_epoch().has_value());
+}
+
+TEST_CASE("ORCA_SOURCE_DATE_EPOCH replaces the clock in the time variables, read as UTC", "[PlaceholderParser]") {
+    const ScopedEnvVar epoch("ORCA_SOURCE_DATE_EPOCH", "1000000000"); // 2001-09-09 01:46:40 UTC
+    PlaceholderParser parser; // reads the clock when it is built
+    CHECK(parser.process("[timestamp] [year]-[month]-[day] [hour]:[minute]:[second]") == "20010909-014640 2001-9-9 1:46:40");
+}
+
 TEST_CASE("Placeholder parser deferred values can be printed but not computed with", "[PlaceholderParser]") {
     PlaceholderParser parser;
     parser.set_deferred("total_weight", "@TOTAL_WEIGHT@");
@@ -447,5 +482,36 @@ TEST_CASE("Placeholder parser deferred values can be printed but not computed wi
         CHECK(process("{label + 1}") == "W1");
         CHECK(process("{if label > \"A\"}yes{endif}") == "yes");
         CHECK(process("{if regex_replace(label, /X/, total_weight) == \"W\"}yes{endif}") == "yes");
+    }
+}
+
+SCENARIO("Placeholder parser unindexed vector access with filament_map", "[PlaceholderParser]") {
+    DynamicPrintConfig external_config;
+    external_config.set_key_value("filament_map", new ConfigOptionInts({ 1, 1 }));
+
+    PlaceholderParser parser(&external_config);
+    DynamicPrintConfig config;
+    config.set_key_value("z_hop", new ConfigOptionFloats({ 0.4, 3.0 }));
+    config.set_key_value("nozzle_diameter", new ConfigOptionFloats({ 0.4, 0.6 }));
+    parser.apply_config(config);
+
+    SECTION("Retraction option (z_hop) resolves per filament") {
+        CHECK(parser.process("{z_hop}", 0) == "0.4");
+        CHECK(parser.process("{z_hop}", 1) == "3");
+    }
+
+    SECTION("Non-retraction option (nozzle_diameter) resolves to physical extruder 0 via filament_map") {
+        CHECK(parser.process("{nozzle_diameter}", 0) == "0.4");
+        CHECK(parser.process("{nozzle_diameter}", 1) == "0.4");
+    }
+
+    SECTION("Multi-extruder printer with filament_map {1, 2} resolves nozzle_diameter per extruder") {
+        DynamicPrintConfig idex_config;
+        idex_config.set_key_value("filament_map", new ConfigOptionInts({ 1, 2 }));
+        PlaceholderParser idex_parser(&idex_config);
+        idex_parser.apply_config(config);
+
+        CHECK(idex_parser.process("{nozzle_diameter}", 0) == "0.4");
+        CHECK(idex_parser.process("{nozzle_diameter}", 1) == "0.6");
     }
 }
