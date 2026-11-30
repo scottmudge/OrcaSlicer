@@ -663,8 +663,8 @@ Step::Step_Status Step::mesh(Model* model,
                            isSplitCompound, keep_original_names ? &m_body_names : nullptr);
         }
         // A single part is not listed under its object, so the object shows the body label instead.
-        if (namedSolids.size() == 1 && namedSolids.front().original_name)
-            new_object->name = namedSolids.front().name;
+        // if (namedSolids.size() == 1 && namedSolids.front().original_name)
+        //     new_object->name = namedSolids.front().name;
 
         std::vector<stl_file> stl;
         stl.resize(namedSolids.size());
